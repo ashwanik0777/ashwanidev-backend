@@ -82,6 +82,9 @@ module.exports = {
     updateRoutingRule: handle(async (req, res) =>
         successResponse(res, 'Routing rule updated', await service.updateRoutingRule(req.user, req.params.id, req.body || {}))),
 
+    updateStaffPhone: handle(async (req, res) =>
+        successResponse(res, 'Mobile number saved', await service.updateStaffPhone(req.params.id, req.body || {}))),
+
     addHoliday: handle(async (req, res) => successResponse(res, 'Holiday saved', await service.addHoliday(req.body || {}), 201)),
 
     removeHoliday: handle(async (req, res) => {
