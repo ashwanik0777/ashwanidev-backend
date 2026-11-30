@@ -5,6 +5,7 @@ const TICKET_SELECT = `
     SELECT g.*,
            je.name AS assigned_je_name,
            je_p.designation AS assigned_je_designation,
+           je_p.phone AS assigned_je_phone,
            vendor.name AS assigned_vendor_name,
            vendor_p.company_name AS assigned_vendor_company,
            vendor_p.phone AS assigned_vendor_phone,
@@ -137,6 +138,10 @@ const appendFilters = (scope, filters) => {
     if (filters.locationCategory) {
         params.push(filters.locationCategory);
         clauses.push(`g.location_category = ${next()}`);
+    }
+    if (filters.locationId) {
+        params.push(filters.locationId);
+        clauses.push(`g.location_id = ${next()}`);
     }
     if (filters.jeId) {
         params.push(filters.jeId);
@@ -458,6 +463,18 @@ async function listRoutingRules() {
     return result.rows;
 }
 
+// Saves (or clears) a JE's / vendor's contact number; creates the profile row if it is missing.
+async function setStaffPhone(userId, phone) {
+    const result = await query(
+        `INSERT INTO grv_staff_profiles (user_id, staff_type, phone)
+         SELECT u.id, u.role, $2 FROM users u WHERE u.id = $1 AND u.role IN ('je', 'vendor')
+         ON CONFLICT (user_id) DO UPDATE SET phone = EXCLUDED.phone
+         RETURNING user_id AS id, phone`,
+        [userId, phone]
+    );
+    return result.rows[0] || null;
+}
+
 async function updateRoutingRule(id, { jeUserId, isActive, updatedBy }) {
     const result = await query(
         `UPDATE grv_routing_rules
@@ -574,6 +591,7 @@ module.exports = {
     updateLocation,
     listRoutingRules,
     updateRoutingRule,
+    setStaffPhone,
     insertNotifications,
     listNotifications,
     markNotificationsRead,

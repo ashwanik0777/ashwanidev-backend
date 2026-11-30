@@ -937,6 +937,7 @@ async function listTickets(user, rawFilters) {
             stages,
             issueType: cleanText(rawFilters.issue_type) || null,
             locationCategory: cleanText(rawFilters.location_category) || null,
+            locationId: parseInt(rawFilters.location_id, 10) || null,
             jeId: parseInt(rawFilters.je_id, 10) || null,
             flag: cleanText(rawFilters.flag) || null,
             search: cleanText(rawFilters.search).slice(0, 100) || null,
@@ -1109,6 +1110,17 @@ async function updateRoutingRule(user, id, body) {
     return updated;
 }
 
+// JE / vendor mobile number, shown on tickets so the complainant can call them. Empty clears it.
+async function updateStaffPhone(id, body) {
+    const phone = cleanText(body.phone);
+    if (phone && !/^\+?[0-9][0-9 -]{6,18}$/.test(phone)) {
+        throw new GrievanceError('Enter a valid mobile number (digits only, e.g. 9876543210).');
+    }
+    const updated = await model.setStaffPhone(requireId(id, 'Staff member'), phone || null);
+    if (!updated) throw new GrievanceError('JE / vendor not found.', 404);
+    return updated;
+}
+
 async function addHoliday(body) {
     const date = cleanText(body.holiday_date);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(Date.parse(`${date}T00:00:00Z`))) {
@@ -1215,6 +1227,7 @@ module.exports = {
     createLocation,
     updateLocation,
     updateRoutingRule,
+    updateStaffPhone,
     addHoliday,
     removeHoliday,
     runSlaSweepSafely,

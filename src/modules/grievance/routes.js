@@ -65,6 +65,7 @@ router.put('/admin/categories/:categoryKey', adminOnly, controller.setCategoryAc
 router.post('/admin/locations', adminOnly, controller.createLocation);
 router.put('/admin/locations/:id', adminOnly, controller.updateLocation);
 router.put('/admin/routing-rules/:id', adminOnly, controller.updateRoutingRule);
+router.put('/admin/staff/:id/phone', adminOnly, controller.updateStaffPhone);
 router.post('/admin/holidays', adminOnly, controller.addHoliday);
 router.delete('/admin/holidays/:date', adminOnly, controller.removeHoliday);
 
