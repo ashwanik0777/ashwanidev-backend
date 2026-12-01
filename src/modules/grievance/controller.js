@@ -40,8 +40,11 @@ module.exports = {
 
     getTicket: handle(async (req, res) => successResponse(res, 'Ticket detail', await service.getTicketDetail(req.user, req.params.ticketId))),
 
+    saveJobCardItems: handle(async (req, res) =>
+        successResponse(res, 'Job card updated', await service.saveJobCardItems(req.user, req.params.ticketId, req.body || {}))),
+
     performAction: handle(async (req, res) => {
-        const detail = await service.performAction(req.user, req.params.ticketId, req.params.action, req.body || {}, req.file);
+        const detail = await service.performAction(req.user, req.params.ticketId, req.params.action, req.body || {}, req.files || []);
         return successResponse(res, 'Ticket updated', detail);
     }),
 

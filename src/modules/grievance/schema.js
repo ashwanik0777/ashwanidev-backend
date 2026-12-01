@@ -56,6 +56,12 @@ const GRIEVANCE_COLUMNS = [
     `submitter_satisfied BOOLEAN`,
     `submitter_feedback TEXT`,
     `submitter_feedback_at TIMESTAMPTZ`,
+    // Job card "Payment Details" rows filled by the vendor: [{ description, no, quantity }].
+    `job_card_items JSONB NOT NULL DEFAULT '[]'::jsonb`,
+    // Two preferred site-visit time slots chosen by the complainant (TIME_SLOTS keys).
+    `preferred_slot_1 VARCHAR(20)`,
+    `preferred_slot_2 VARCHAR(20)`,
+    `rejected_at TIMESTAMPTZ`,
 ];
 
 // Core grievance table, module settings and the VC / HOD role column on users.
@@ -216,6 +222,8 @@ async function createTables() {
         );
     `);
     await query(`CREATE INDEX IF NOT EXISTS idx_grv_events_ticket ON grv_ticket_events(ticket_id, created_at);`);
+    // Second photo of an action (up to 2 per step): [{ path, mime, name }].
+    await query(`ALTER TABLE grv_ticket_events ADD COLUMN IF NOT EXISTS extra_attachments JSONB NOT NULL DEFAULT '[]'::jsonb;`);
 
     await query(`
         CREATE TABLE IF NOT EXISTS grv_notifications (
@@ -252,6 +260,14 @@ async function seedLookups() {
              VALUES ($1, $2, $3, $4, $5)
              ON CONFLICT (location_key) DO NOTHING`,
             [location.key, location.category, location.label, location.sourceNo, location.sortOrder]
+        );
+    }
+
+    // Residence names were shortened (e.g. "Faculty Housing (Type IV)" -> "Type IV").
+    for (const item of RESIDENCE_LOCATION_SEEDS.filter((seed) => seed.oldLabel)) {
+        await query(
+            `UPDATE grv_locations SET label = $2 WHERE location_key = $1 AND label = $3`,
+            [`residence:${item.sourceNo}`, item.label, item.oldLabel]
         );
     }
 
