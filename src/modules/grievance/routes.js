@@ -1,7 +1,7 @@
 const express = require('express');
 const controller = require('./controller');
 const { authenticate, authorize } = require('../../middleware/auth');
-const { checkModuleActive, grievanceUpload, complaintUpload, MAX_COMPLAINT_PHOTOS } = require('./middleware');
+const { checkModuleActive, grievanceUpload, complaintUpload, MAX_COMPLAINT_PHOTOS, MAX_ACTION_FILES } = require('./middleware');
 const { errorResponse } = require('../../utils/response');
 const ROLES = require('../../constants/roles');
 
@@ -15,7 +15,9 @@ const STAFF_ROLES = [ROLES.JE, ROLES.VENDOR, ROLES.SENIOR_OFFICER, ROLES.DIRECTO
 const upload = (req, res, next) =>
     grievanceUpload(req, res, (error) => {
         if (!error) return next();
-        const message = error.code === 'LIMIT_FILE_SIZE' ? 'Attachment must be 8 MB or smaller.' : error.message;
+        let message = error.message;
+        if (error.code === 'LIMIT_FILE_SIZE') message = 'Attachment must be 8 MB or smaller.';
+        if (error.code === 'LIMIT_UNEXPECTED_FILE') message = `You can attach up to ${MAX_ACTION_FILES} photos.`;
         return errorResponse(res, message, [], 400);
     });
 
@@ -47,9 +49,11 @@ router.get('/stats', authorize(VIEWER_ROLES), controller.getStats);
 router.get('/tickets/:ticketId', authorize(VIEWER_ROLES), controller.getTicket);
 router.get('/tickets/:ticketId/files/:fileId', authorize(VIEWER_ROLES), controller.downloadAttachment);
 
-// Workflow step (assign_vendor, submit_inspection, approve_timeline, escalate, ...). Optional photo/PDF as `attachment`.
-// Faculty use it only for submit_feedback on their own complaint; the service enforces that.
-router.post('/tickets/:ticketId/actions/:action', authorize(ROLES.SUPER_ADMIN, ROLES.FACULTY, ...STAFF_ROLES), upload, controller.performAction);
+// Job card payment details (assigned vendor, after the work is completed).
+router.put('/tickets/:ticketId/job-card', authorize(ROLES.VENDOR), controller.saveJobCardItems);
+
+// Workflow step (assign_vendor, submit_inspection, approve_timeline, escalate, ...). Up to 2 photos/PDFs as `attachment`.
+router.post('/tickets/:ticketId/actions/:action', authorize(ROLES.SUPER_ADMIN, ...STAFF_ROLES), upload, controller.performAction);
 
 router.get('/vendors', authorize(ROLES.JE, ROLES.SENIOR_OFFICER, ROLES.SUPER_ADMIN), controller.listVendors);
 router.get('/me', authorize(STAFF_ROLES), controller.getMe);

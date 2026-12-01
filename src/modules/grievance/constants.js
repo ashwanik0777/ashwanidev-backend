@@ -24,6 +24,8 @@ const STAGES = {
     WORK_COMPLETED: 'work_completed',
     ESCALATED: 'escalated',
     CLOSED: 'closed',
+    // Wrong / invalid complaint turned down by the JE (with a reason mailed to the complainant).
+    REJECTED: 'rejected',
 };
 
 const STAGE_LABELS = {
@@ -36,6 +38,7 @@ const STAGE_LABELS = {
     [STAGES.WORK_COMPLETED]: 'Work Completed - Awaiting Verification',
     [STAGES.ESCALATED]: 'Escalated to Senior Officers',
     [STAGES.CLOSED]: 'Resolved & Closed',
+    [STAGES.REJECTED]: 'Rejected by JE',
 };
 
 const ALL_STAGES = Object.values(STAGES);
@@ -44,6 +47,7 @@ const OPEN_STAGES = [STAGES.UNROUTED, STAGES.PENDING_JE_REVIEW];
 // The legacy `status` column is kept in sync so older screens and exports still make sense.
 const statusForStage = (stage) => {
     if (stage === STAGES.CLOSED) return 'Resolved';
+    if (stage === STAGES.REJECTED) return 'Rejected';
     if (OPEN_STAGES.includes(stage)) return 'Open';
     return 'In Progress';
 };
@@ -59,10 +63,22 @@ const LOCATION_CATEGORY_SEEDS = [
 
 const SCHOOL_LOCATION_SEEDS = ['SOICT', 'SOBT', 'SOBSC', 'SOE', 'SOL', 'SOM', 'SOHSS', 'SOVS'];
 
+// `oldLabel`: the earlier seeded name, renamed once on startup (only if an admin hasn't changed it).
 const RESIDENCE_LOCATION_SEEDS = [
-    { sourceNo: '12a', label: 'Faculty Housing (Type II–III)' },
-    { sourceNo: '12b', label: 'Faculty Housing (Type IV)' },
-    { sourceNo: '12c', label: 'Faculty Housing (Type V–VI)' },
+    { sourceNo: '12a', label: 'Type II & III', oldLabel: 'Faculty Housing (Type II–III)' },
+    { sourceNo: '12b', label: 'Type IV', oldLabel: 'Faculty Housing (Type IV)' },
+    { sourceNo: '12c', label: 'Type V', oldLabel: 'Faculty Housing (Type V–VI)' },
+    { sourceNo: '12d', label: 'Type VI' },
+];
+
+// Site-visit time slots (3 hours each, between 9:30 AM and 5:30 PM). The complainant picks two.
+const TIME_SLOTS = [
+    { key: '09:30-12:30', label: '9:30 AM – 12:30 PM' },
+    { key: '10:30-13:30', label: '10:30 AM – 1:30 PM' },
+    { key: '11:30-14:30', label: '11:30 AM – 2:30 PM' },
+    { key: '12:30-15:30', label: '12:30 PM – 3:30 PM' },
+    { key: '13:30-16:30', label: '1:30 PM – 4:30 PM' },
+    { key: '14:30-17:30', label: '2:30 PM – 5:30 PM' },
 ];
 
 const OTHER_LOCATION_SEEDS = [
@@ -189,6 +205,7 @@ module.exports = {
     LOCATION_CATEGORY_SEEDS,
     SCHOOL_LOCATION_SEEDS,
     RESIDENCE_LOCATION_SEEDS,
+    TIME_SLOTS,
     OTHER_LOCATION_SEEDS,
     TRADES,
     SEVERITY_LEVELS,

@@ -17,6 +17,7 @@ const {
     STAGE_LABELS,
     ALL_STAGES,
     SEVERITY_LEVELS,
+    TIME_SLOTS,
     statusForStage,
 } = require('./constants');
 
@@ -273,18 +274,15 @@ const ACTIONS = {
                         progress_percent: 100,
                         work_completed_at: visitedAt,
                     },
-                    notify: async () => {
-                        await notifier.notifyUsers([ticket.assigned_je_id], {
-                            ticketId: ticket.ticket_id,
-                            title: 'Work completed during inspection',
-                            message: 'The vendor fixed the problem during the site visit. The ticket can be closed once the complainant gives feedback (or request rework).',
-                        });
-                        await requestSubmitterFeedback(ticket);
-                    },
+                    notify: () => notifier.notifyUsers([ticket.assigned_je_id], {
+                        ticketId: ticket.ticket_id,
+                        title: 'Work completed during inspection',
+                        message: 'The vendor fixed the problem during the site visit. Please verify the work and close the ticket (or send it back to the vendor).',
+                    }),
                 };
             }
 
-            const estimatedDate = requireFutureDate(body.estimated_completion_date, 'Estimated completion date');
+            const estimatedDate = requireFutureDate(body.estimated_completion_date, 'Expected completion date');
             const pendingTasks = optionalText(body.pending_tasks, 'Pending tasks');
             const progress = body.progress_percent === undefined || body.progress_percent === '' ? 0 : requirePercent(body.progress_percent);
             return {
@@ -379,74 +377,28 @@ const ACTIONS = {
                 remarks,
                 details: { completed_on_time: onTime },
                 updates: { progress_percent: 100, work_completed_at: completedAt },
-                notify: async () => {
-                    await notifier.notifyUsers([ticket.assigned_je_id], {
-                        ticketId: ticket.ticket_id,
-                        title: 'Vendor marked work as completed',
-                        message: 'Please verify the completed work. The ticket can be closed once the complainant gives feedback.',
-                    });
-                    await requestSubmitterFeedback(ticket);
-                },
-            };
-        },
-    },
-
-    submit_feedback: {
-        role: ROLES.FACULTY,
-        from: [STAGES.WORK_COMPLETED],
-        submitterOnly: true,
-        // Optional photo showing what is still pending (used when not satisfied).
-        allowsAttachment: true,
-        plan: async (ticket, body) => {
-            const rating = Number(body.rating);
-            if (!Number.isInteger(rating) || rating < 1 || rating > 5) {
-                throw new GrievanceError('Please rate the work from 1 to 5.');
-            }
-            const satisfied = cleanText(body.satisfied);
-            if (satisfied !== 'yes' && satisfied !== 'no') {
-                throw new GrievanceError('Please tell us whether the problem has been resolved.');
-            }
-            const isSatisfied = satisfied === 'yes';
-            const comments = isSatisfied
-                ? optionalText(body.remarks, 'Comments')
-                : requireText(body.remarks, 'Please describe what is still pending');
-            return {
-                toStage: STAGES.WORK_COMPLETED,
-                event: 'feedback_submitted',
-                remarks: comments,
-                details: { rating, satisfied: isSatisfied },
-                updates: {
-                    submitter_rating: rating,
-                    submitter_satisfied: isSatisfied,
-                    submitter_feedback: comments,
-                    submitter_feedback_at: new Date(),
-                },
                 notify: () => notifier.notifyUsers([ticket.assigned_je_id], {
                     ticketId: ticket.ticket_id,
-                    title: isSatisfied ? 'Complainant confirmed the work' : 'Complainant says the problem is not resolved',
-                    message: isSatisfied
-                        ? `Rating: ${rating}/5. You can now verify and close the ticket.`
-                        : `Rating: ${rating}/5. ${comments} Please review and request rework if needed.`,
+                    title: 'Vendor marked work as completed',
+                    message: 'Please verify the completed work and close the ticket (or send it back to the vendor).',
                 }),
             };
         },
     },
 
+    // The JE checks the finished work and closes it as satisfactorily completed. If it is not
+    // satisfactory, the JE uses request_rework to send it back to the vendor.
     mark_resolved: {
         role: ROLES.JE,
         from: [STAGES.WORK_COMPLETED],
-        requiresFeedback: true,
         plan: async (ticket, body) => {
-            if (!ticket.submitter_feedback_at) {
-                throw new GrievanceError('The complainant has not given feedback yet. The ticket can be closed only after their feedback.', 409);
-            }
             const remarks = optionalText(body.remarks, 'Remarks');
             const now = new Date();
             return {
                 toStage: STAGES.CLOSED,
                 event: 'resolved_and_closed',
                 remarks,
-                details: {},
+                details: { verification: 'Satisfactory — work completed' },
                 updates: { closed_at: now, resolved_at: now, admin_remark: remarks },
                 notify: async () => {
                     await notifier.notifySubmitter(ticket, {
@@ -643,9 +595,40 @@ const ACTIONS = {
         },
     },
 
+    reject_complaint: {
+        role: ROLES.JE,
+        from: [STAGES.PENDING_JE_REVIEW, STAGES.ASSIGNED_TO_VENDOR],
+        plan: async (ticket, body) => {
+            const reason = requireText(body.remarks, 'Reason for rejection');
+            const now = new Date();
+            return {
+                toStage: STAGES.REJECTED,
+                event: 'complaint_rejected',
+                remarks: reason,
+                details: {},
+                updates: { rejected_at: now, closed_at: now, admin_remark: reason },
+                notify: async () => {
+                    await notifier.notifySubmitter(ticket, {
+                        ticketId: ticket.ticket_id,
+                        title: 'Your complaint has been rejected',
+                        message: `Your maintenance complaint has been rejected by the JE. Reason: ${reason}`,
+                        rows: [['Location', `${ticket.location_label} - ${ticket.exact_location}`], ['Issue', ticket.sub_category]],
+                    });
+                    if (ticket.assigned_vendor_id) {
+                        await notifier.notifyUsers([ticket.assigned_vendor_id], {
+                            ticketId: ticket.ticket_id,
+                            title: 'Complaint rejected by JE',
+                            message: 'This complaint has been rejected by the JE. No site visit is needed.',
+                        });
+                    }
+                },
+            };
+        },
+    },
+
     assign_je: {
         role: ROLES.SUPER_ADMIN,
-        from: ALL_STAGES.filter((stage) => stage !== STAGES.CLOSED),
+        from: ALL_STAGES.filter((stage) => stage !== STAGES.CLOSED && stage !== STAGES.REJECTED),
         plan: async (ticket, body) => {
             const je = await model.getStaffMember(requireId(body.je_id, 'JE'), ROLES.JE);
             if (!je) throw new GrievanceError('Selected JE was not found or is inactive.');
@@ -666,15 +649,6 @@ const ACTIONS = {
     },
 };
 
-// Asks the complainant (in-app and by email) whether they are satisfied with the work.
-function requestSubmitterFeedback(ticket) {
-    return notifier.notifySubmitter(ticket, {
-        ticketId: ticket.ticket_id,
-        title: 'Please give your feedback on the completed work',
-        message: 'The vendor has reported the work on your complaint as completed. Please check the work and share your feedback on the GBU Online Maintenance Portal — whether you are satisfied or not. Your complaint will be closed only on the basis of your feedback.',
-    });
-}
-
 // Only the assigned JE / vendor may act on a ticket.
 const ownerColumnForRole = {
     [ROLES.JE]: 'assigned_je_id',
@@ -685,34 +659,38 @@ function allowedActionsFor(user, ticket) {
     return Object.entries(ACTIONS)
         .filter(([, action]) => {
             if (action.role !== user.role || !action.from.includes(ticket.stage)) return false;
-            // Feedback: only the person who raised the complaint, once per completion.
-            if (action.submitterOnly) {
-                return String(ticket.submitter_id) === String(user.sub) && !ticket.submitter_feedback_at;
-            }
-            if (action.requiresFeedback && !ticket.submitter_feedback_at) return false;
             const ownerColumn = ownerColumnForRole[user.role];
             return !ownerColumn || ticket[ownerColumn] === Number(user.sub);
         })
         .map(([name]) => name);
 }
 
-async function performAction(user, ticketId, actionName, body = {}, file = null) {
+const MAX_ACTION_FILES = 2;
+
+async function performAction(user, ticketId, actionName, body = {}, uploads = []) {
+    const uploaded = (Array.isArray(uploads) ? uploads : [uploads]).filter(Boolean);
+    const removeUploads = () => uploaded.forEach((file) => files.removeTemp(file));
     const action = ACTIONS[actionName];
     if (!action) {
-        files.removeTemp(file);
+        removeUploads();
         throw new GrievanceError('Unknown action.', 404);
     }
 
-    let stored = null;
+    const storedFiles = [];
     try {
+        if (uploaded.length > MAX_ACTION_FILES) throw new GrievanceError(`You can attach up to ${MAX_ACTION_FILES} photos.`);
         const { ticket } = await loadVisibleTicket(user, ticketId);
         if (!allowedActionsFor(user, ticket).includes(actionName)) {
             throw new GrievanceError(`This action is not available while the ticket is "${STAGE_LABELS[ticket.stage] || ticket.stage}".`, 409);
         }
 
         const plan = await action.plan(ticket, body, user);
-        stored = action.allowsAttachment ? await files.storeAttachment(file, ticket.ticket_id) : null;
-        if (!action.allowsAttachment) files.removeTemp(file);
+        if (action.allowsAttachment) {
+            for (const file of uploaded) storedFiles.push(await files.storeAttachment(file, ticket.ticket_id));
+        } else {
+            removeUploads();
+        }
+        const [stored = null, ...extraStored] = storedFiles;
 
         const ownerColumn = ownerColumnForRole[user.role];
         const moved = await model.transition(
@@ -736,6 +714,7 @@ async function performAction(user, ticketId, actionName, body = {}, file = null)
             remarks: plan.remarks,
             details: plan.details,
             attachment: stored,
+            extraAttachments: extraStored,
         });
 
         if (plan.notify) {
@@ -747,10 +726,46 @@ async function performAction(user, ticketId, actionName, body = {}, file = null)
 
         return getTicketDetail(user, ticket.ticket_id);
     } catch (error) {
-        files.removeTemp(file);
-        await files.discardAttachment(stored);
+        removeUploads();
+        for (const stored of storedFiles) await files.discardAttachment(stored);
         throw error;
     }
+}
+
+/* ─── Job card ─── */
+
+// The vendor fills the job card's "Payment Details" (description, no., quantity) once the work is completed.
+const JOB_CARD_STAGES = [STAGES.WORK_COMPLETED, STAGES.CLOSED];
+const JOB_CARD_MAX_ROWS = 30;
+
+async function saveJobCardItems(user, ticketId, body) {
+    const { ticket, viewer } = await loadVisibleTicket(user, ticketId);
+    if (viewer !== 'vendor') throw new GrievanceError('Only the assigned vendor can fill the job card.', 403);
+    if (!JOB_CARD_STAGES.includes(ticket.stage)) {
+        throw new GrievanceError('Payment details can be filled after the work is marked completed.', 409);
+    }
+    if (!Array.isArray(body.items)) throw new GrievanceError('Payment details are missing.');
+
+    const items = body.items
+        .map((item) => ({
+            description: cleanText(item?.description),
+            no: cleanText(item?.no),
+            uom: cleanText(item?.uom),
+            quantity: cleanText(item?.quantity),
+        }))
+        .filter((item) => item.description || item.no || item.uom || item.quantity);
+    if (items.length > JOB_CARD_MAX_ROWS) throw new GrievanceError(`You can add up to ${JOB_CARD_MAX_ROWS} rows.`);
+    items.forEach((item, index) => {
+        if (!item.description) throw new GrievanceError(`Row ${index + 1}: description is required.`);
+        if (item.description.length > 300) throw new GrievanceError(`Row ${index + 1}: description must be 300 characters or fewer.`);
+        if (item.no.length > 30 || item.uom.length > 30 || item.quantity.length > 30) {
+            throw new GrievanceError(`Row ${index + 1}: No. / UoM / Quantity is too long.`);
+        }
+    });
+
+    const saved = await model.setJobCardItems(ticket.ticket_id, Number(user.sub), items, JOB_CARD_STAGES);
+    if (!saved) throw new GrievanceError('This ticket was just updated. Please refresh and try again.', 409);
+    return getTicketDetail(user, ticket.ticket_id);
 }
 
 /* ─── Submission ─── */
@@ -792,8 +807,16 @@ async function submitTicket(user, body, uploadedFiles = []) {
         const severity = SEVERITY_LEVELS[severityKey];
         if (!severity) throw new GrievanceError('Please select the severity level (Minor Repair or Major Repair).');
 
-        const contact = requireText(body.submitter_contact, 'Contact number', 15);
-        if (!/^[0-9+\-\s]{7,15}$/.test(contact)) throw new GrievanceError('Please enter a valid contact number.');
+        const contact = requireText(body.submitter_contact, 'Mobile number', 15);
+        if (!/^[0-9+\-\s]{7,15}$/.test(contact)) throw new GrievanceError('Please enter a valid mobile number.');
+
+        const slotKeys = TIME_SLOTS.map((slot) => slot.key);
+        const slot1 = cleanText(body.preferred_slot_1);
+        const slot2 = cleanText(body.preferred_slot_2);
+        if (!slotKeys.includes(slot1)) throw new GrievanceError('Please select time slot 1.');
+        if (!slotKeys.includes(slot2)) throw new GrievanceError('Please select time slot 2.');
+        if (slot1 === slot2) throw new GrievanceError('Time slot 1 and time slot 2 must be different.');
+        const slotLabel = (key) => TIME_SLOTS.find((slot) => slot.key === key).label;
 
         const route = await model.findRoute({ locationCategory: location.category_key, issueType: issue.issue_key, trade: issue.trade });
         const ticketId = await generateTicketId();
@@ -813,6 +836,8 @@ async function submitTicket(user, body, uploadedFiles = []) {
             submitter_name: user.name,
             submitter_email: user.email,
             submitter_contact: contact,
+            preferred_slot_1: slot1,
+            preferred_slot_2: slot2,
             complaint_for: location.category_label,
             school_code: user.schoolCode || null,
             department_name: user.departmentName || null,
@@ -860,7 +885,7 @@ async function submitTicket(user, body, uploadedFiles = []) {
                 ticketId,
                 title: 'New complaint in your inbox',
                 message: `${issue.label} complaint from ${user.name}.`,
-                rows: [['Location', locationText], ['Severity', severity.label]],
+                rows: [['Location', locationText], ['Severity', severity.label], ['Time slots', `${slotLabel(slot1)} / ${slotLabel(slot2)}`]],
             });
         } else {
             notifier.notifyRole(ROLES.SUPER_ADMIN, {
@@ -900,6 +925,7 @@ async function getMeta() {
         })),
         issue_types: issueTypes,
         severity_levels: Object.entries(SEVERITY_LEVELS).map(([key, level]) => ({ key, label: level.label })),
+        time_slots: TIME_SLOTS,
         stage_labels: STAGE_LABELS,
         site_visit_working_days: SITE_VISIT_WORKING_DAYS,
     };
@@ -959,7 +985,7 @@ async function getStats(user, rawFilters = {}) {
     const dateFilters = parseDateFilters(rawFilters);
     const rows = await model.countByStage(scope, dateFilters);
     const byStage = Object.fromEntries(ALL_STAGES.map((stage) => [stage, 0]));
-    const stats = { total: 0, open: 0, in_progress: 0, escalated: 0, delayed: 0, resolved: 0, site_visit_overdue: 0, escalated_ever: 0 };
+    const stats = { total: 0, open: 0, in_progress: 0, escalated: 0, delayed: 0, resolved: 0, rejected: 0, site_visit_overdue: 0, escalated_ever: 0 };
 
     for (const row of rows) {
         byStage[row.stage] = row.count;
@@ -971,8 +997,9 @@ async function getStats(user, rawFilters = {}) {
     stats.escalated = byStage[STAGES.ESCALATED];
     stats.delayed = byStage[STAGES.DELAYED];
     stats.resolved = byStage[STAGES.CLOSED];
-    stats.in_progress = stats.total - stats.open - stats.escalated - stats.resolved;
-    stats.pending = stats.total - stats.resolved;
+    stats.rejected = byStage[STAGES.REJECTED];
+    stats.in_progress = stats.total - stats.open - stats.escalated - stats.resolved - stats.rejected;
+    stats.pending = stats.total - stats.resolved - stats.rejected;
     stats.by_stage = byStage;
 
     if (['admin', 'director', 'vc', 'senior_officer'].includes(scope.kind)) {
@@ -1007,7 +1034,9 @@ async function getAttachment(user, ticketId, fileId) {
         const extra = Array.isArray(ticket.extra_attachments) ? ticket.extra_attachments[index - 2] : null;
         stored = extra?.path ? { path: extra.path, mime: extra.mime, name: `${ticket.ticket_id}-attachment-${index}` } : null;
     } else {
-        const event = await model.getEventAttachment(ticket.ticket_id, requireId(fileId, 'File'));
+        const eventMatch = /^(\d+)(?:-(2))?$/.exec(String(fileId));
+        if (!eventMatch) throw new GrievanceError('Attachment not found.', 404);
+        const event = await model.getEventAttachment(ticket.ticket_id, requireId(eventMatch[1], 'File'), eventMatch[2] ? 2 : 1);
         stored = event ? { path: event.attachment_path, mime: event.attachment_mime, name: event.attachment_name } : null;
     }
     if (!stored) throw new GrievanceError('Attachment not found.', 404);
@@ -1228,6 +1257,7 @@ module.exports = {
     updateLocation,
     updateRoutingRule,
     updateStaffPhone,
+    saveJobCardItems,
     addHoliday,
     removeHoliday,
     runSlaSweepSafely,

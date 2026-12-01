@@ -27,6 +27,7 @@ const UPDATABLE_COLUMNS = new Set([
     'escalation_decided_by', 'escalation_decided_at', 'rework_count', 'closed_at', 'resolved_at',
     'admin_remark', 'assigned_to',
     'submitter_rating', 'submitter_satisfied', 'submitter_feedback', 'submitter_feedback_at',
+    'rejected_at',
 ]);
 
 /* ─── Lookups ─── */
@@ -305,14 +306,15 @@ async function insertEvent(event) {
     const result = await query(
         `INSERT INTO grv_ticket_events
             (ticket_id, action, from_stage, to_stage, actor_id, actor_role, actor_name, remarks, details,
-             attachment_path, attachment_mime, attachment_name)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11, $12)
+             attachment_path, attachment_mime, attachment_name, extra_attachments)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11, $12, $13::jsonb)
          RETURNING id`,
         [
             event.ticketId, event.action, event.fromStage || null, event.toStage || null,
             event.actorId || null, event.actorRole || null, event.actorName || null, event.remarks || null,
             JSON.stringify(event.details || {}),
             event.attachment?.path || null, event.attachment?.mime || null, event.attachment?.name || null,
+            JSON.stringify((event.extraAttachments || []).map(({ path, mime, name }) => ({ path, mime, name }))),
         ]
     );
     return result.rows[0];
@@ -321,7 +323,8 @@ async function insertEvent(event) {
 async function listEvents(ticketId) {
     const result = await query(
         `SELECT id, action, from_stage, to_stage, actor_id, actor_role, actor_name, remarks, details,
-                attachment_name, attachment_mime, (attachment_path IS NOT NULL) AS has_attachment, created_at
+                attachment_name, attachment_mime, (attachment_path IS NOT NULL) AS has_attachment, created_at,
+                COALESCE((SELECT jsonb_agg(extra->>'name') FROM jsonb_array_elements(extra_attachments) extra), '[]'::jsonb) AS extra_attachment_names
          FROM grv_ticket_events
          WHERE ticket_id = $1
          ORDER BY created_at, id`,
@@ -330,14 +333,19 @@ async function listEvents(ticketId) {
     return result.rows;
 }
 
-async function getEventAttachment(ticketId, eventId) {
+// `index` 1 = the step's first file, 2 = its second photo.
+async function getEventAttachment(ticketId, eventId, index = 1) {
     const result = await query(
-        `SELECT attachment_path, attachment_mime, attachment_name
+        `SELECT attachment_path, attachment_mime, attachment_name, extra_attachments
          FROM grv_ticket_events
          WHERE ticket_id = $1 AND id = $2 AND attachment_path IS NOT NULL`,
         [ticketId, eventId]
     );
-    return result.rows[0] || null;
+    const row = result.rows[0];
+    if (!row) return null;
+    if (index === 1) return { attachment_path: row.attachment_path, attachment_mime: row.attachment_mime, attachment_name: row.attachment_name };
+    const extra = Array.isArray(row.extra_attachments) ? row.extra_attachments[index - 2] : null;
+    return extra?.path ? { attachment_path: extra.path, attachment_mime: extra.mime, attachment_name: extra.name } : null;
 }
 
 /* ─── Staff ─── */
@@ -461,6 +469,18 @@ async function listRoutingRules() {
          ORDER BY r.id`
     );
     return result.rows;
+}
+
+// Job card payment rows; only the assigned vendor, only once the work is completed.
+async function setJobCardItems(ticketId, vendorId, items, stages) {
+    const result = await query(
+        `UPDATE grievances
+         SET job_card_items = $3::jsonb, updated_at = NOW()
+         WHERE ticket_id = $1 AND workflow = $4 AND assigned_vendor_id = $2 AND stage = ANY($5)
+         RETURNING ticket_id`,
+        [ticketId, vendorId, JSON.stringify(items), WORKFLOW, stages]
+    );
+    return result.rows[0] || null;
 }
 
 // Saves (or clears) a JE's / vendor's contact number; creates the profile row if it is missing.
@@ -592,6 +612,7 @@ module.exports = {
     listRoutingRules,
     updateRoutingRule,
     setStaffPhone,
+    setJobCardItems,
     insertNotifications,
     listNotifications,
     markNotificationsRead,

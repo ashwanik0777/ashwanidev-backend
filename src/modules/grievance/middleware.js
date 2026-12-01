@@ -30,10 +30,12 @@ const upload = multer({
     },
 });
 
-const grievanceUpload = upload.single('attachment');
+// Workflow steps: up to 2 photos / files as `attachment`.
+const MAX_ACTION_FILES = 2;
+const grievanceUpload = upload.array('attachment', MAX_ACTION_FILES);
 
 // Faculty complaint form: up to 3 photos as `attachments`.
 const MAX_COMPLAINT_PHOTOS = 3;
 const complaintUpload = upload.array('attachments', MAX_COMPLAINT_PHOTOS);
 
-module.exports = { checkModuleActive, grievanceUpload, complaintUpload, MAX_COMPLAINT_PHOTOS };
+module.exports = { checkModuleActive, grievanceUpload, complaintUpload, MAX_COMPLAINT_PHOTOS, MAX_ACTION_FILES };
